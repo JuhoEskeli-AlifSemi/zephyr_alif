@@ -947,19 +947,13 @@ static int32_t udc_dwc3_stop_transfer(udc_dwc3_driver_t *drv, uint8_t ep_num,
 		uint8_t dir, uint8_t force_rm)
 {
 	udc_dwc3_ep_t *ept;
-	udc_dwc3_trb_t      *trb_ptr;
 	udc_dwc3_ep_params_t params = {0};
 	uint8_t phy_ep;
 	uint32_t cmd;
-	uint32_t ret;
+	int32_t ret;
 
 	phy_ep = USB_GET_PHYSICAL_EP(ep_num, dir);
 	ept = &drv->eps[phy_ep];
-	if (ept->trb_enqueue == 0U) {
-		ept->trb_enqueue = NO_OF_TRB_PER_EP - 1;
-	} else {
-		ept->trb_enqueue--;
-	}
 	/* check the endpoint stall condition */
 	if (ept->ep_status & USB_EP_STALL) {
 		ret = udc_dwc3_send_ep_cmd(drv, phy_ep, USB_DEPCMD_CLEARSTALL, params);
@@ -987,16 +981,19 @@ static int32_t udc_dwc3_stop_transfer(udc_dwc3_driver_t *drv, uint8_t ep_num,
 		LOG_ERR("Failed to send command at END transfer");
 		return ret;
 	}
-	trb_ptr = &ept->ep_trb[ept->trb_enqueue];
-	if (trb_ptr->ctrl) {
-		trb_ptr->ctrl = 0;
+	k_busy_wait(100);
+
+	/* Both EP0 directions share ep0_trb. Neither owns a TRB ring. */
+	if (ep_num != 0U) {
+		/* Discard the stopped transfer's data TRBs, preserving the link TRB. */
+		memset(ept->ep_trb, 0, NO_OF_TRB_PER_EP * sizeof(ept->ep_trb[0]));
+		ept->trb_enqueue = 0U;
+		ept->trb_dequeue = 0U;
 	}
-	ept->trb_enqueue = 0;
 	if (force_rm == 1) {
 		ept->ep_resource_index = 0U;
 	}
 	CLEAR_BIT(ept->ep_status, USB_EP_BUSY);
-	k_busy_wait(100);
 
 	return ret;
 }
@@ -1243,24 +1240,22 @@ static void udc_dwc3_set_speed(udc_dwc3_driver_t *drv)
 
 static void udc_dwc3_initialize_physical_eps(udc_dwc3_driver_t *drv)
 {
-	uint8_t  i;
+	uint8_t i;
 	uint8_t phy_ep;
+
+	/* The DMA area may be NOLOAD. Reset software state as well as TRBs. */
+	memset(drv->eps, 0, sizeof(drv->eps));
+	memset(&drv->ep0_trb, 0, sizeof(drv->ep0_trb));
 
 	for (i = 0U; i < drv->out_eps; i++) {
 		phy_ep = (i << 1U) | USB_DIR_OUT;
-		drv->eps[phy_ep].phy_ep            = phy_ep;
-		drv->eps[phy_ep].ep_dir            = USB_DIR_OUT;
-		drv->eps[phy_ep].ep_resource_index = 0U;
+		drv->eps[phy_ep].phy_ep = phy_ep;
+		drv->eps[phy_ep].ep_dir = USB_DIR_OUT;
 	}
 	for (i = 0U; i < drv->in_eps; i++) {
 		phy_ep = (i << 1U) | USB_DIR_IN;
-		drv->eps[phy_ep].phy_ep            = phy_ep;
-		drv->eps[phy_ep].ep_dir            = USB_DIR_IN;
-		drv->eps[phy_ep].ep_resource_index = 0U;
-	}
-	/* Fill the TRB memory with zeros */
-	for (i = 0; i < (drv->out_eps + drv->in_eps); i++) {
-		memset(&drv->eps[i].ep_trb[0], 0x00, USB_TRBS_PER_EP * USB_TRB_STRUCTURE_SIZE);
+		drv->eps[phy_ep].phy_ep = phy_ep;
+		drv->eps[phy_ep].ep_dir = USB_DIR_IN;
 	}
 }
 
