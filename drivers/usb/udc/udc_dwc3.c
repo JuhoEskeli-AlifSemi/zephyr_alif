@@ -50,6 +50,7 @@ struct udc_dwc3_msg {
 	uint8_t type;
 	uint8_t ep;
 	uint16_t recv_bytes;
+	struct usb_setup_packet setup;
 };
 
 enum udc_dwc3_msg_type {
@@ -1761,6 +1762,8 @@ void dwc3_setupstage_cb(udc_dwc3_driver_t *drv)
 	struct udc_dwc3_msg msg = {.type = UDC_DWC3_MSG_SETUP};
 	int err;
 
+	/* EP0 can reuse the DMA buffer before the worker handles this request. */
+	memcpy(&msg.setup, &drv->setup_data, sizeof(msg.setup));
 	err = k_msgq_put(&priv->dwc3_msgq_data, &msg, K_NO_WAIT);
 	if (err < 0) {
 		LOG_ERR("UDC Message queue overrun");
@@ -2107,9 +2110,8 @@ static void udc_dwc3_drop_control_transfers(const struct device *dev)
 }
 
 
-static void handle_setup_pkt(struct udc_dwc3_data *priv)
+static void handle_setup_pkt(struct udc_dwc3_data *priv, const struct usb_setup_packet *setup)
 {
-	struct usb_setup_packet *setup = (struct usb_setup_packet *)&priv->drv.setup_data;
 	const struct device *dev = priv->dev;
 	struct net_buf *buf;
 	int err;
@@ -2230,7 +2232,7 @@ static void udc_dwc3_thread_handler(void *const arg)
 		k_msgq_get(&priv->dwc3_msgq_data, &msg, K_FOREVER);
 		switch (msg.type) {
 		case UDC_DWC3_MSG_SETUP:
-			handle_setup_pkt(priv);
+			handle_setup_pkt(priv, &msg.setup);
 			break;
 		case UDC_DWC3_MSG_DATA_IN:
 			handle_data_in(priv, msg.ep);
